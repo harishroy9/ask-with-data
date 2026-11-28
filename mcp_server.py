@@ -16,7 +16,7 @@ Run with uvicorn (production):
 import os
 import re
 import math
-import duckdb
+import duckdb 
 import uvicorn
 import pandas as pd
 
