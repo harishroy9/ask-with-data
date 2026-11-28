@@ -1,0 +1,122 @@
+{
+  "name": "WF3 - Initial Insights",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "insights",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 0],
+      "id": "wf3-webhook",
+      "name": "insights",
+      "webhookId": "insights-webhook-id"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fan out table names as separate items\n// Streamlit sends: { tables: ['sales', 'products'] }\nconst body = $input.first().json.body;\nconst tables = body.tables;\n\nif (!tables || !Array.isArray(tables) || tables.length === 0) {\n  throw new Error('No tables provided. Send: { tables: [\"table1\", \"table2\"] }');\n}\n\nreturn tables.map(name => ({ json: { table_name: name } }));",
+        "mode": "runOnceForAllItems"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 0],
+      "id": "wf3-split-tables",
+      "name": "Split Tables"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/tools/generate_initial_insights",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"table_name\": \"{{ $json.table_name }}\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [480, 0],
+      "id": "wf3-mcp-insights",
+      "name": "MCP: generate_initial_insights"
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "all_stats",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [720, 0],
+      "id": "wf3-aggregate",
+      "name": "Aggregate Stats"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'openai/gpt-oss-120b', temperature: 0.3, max_tokens: 2048, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'You are a data analyst. Analyze dataset statistics and return ONLY a raw JSON object. No markdown, no backticks, no preamble. Just the JSON.\\n\\nRequired structure:\\n{\\n  \"summary_text\": \"2-3 sentences. Focus on what matters. Skip obvious facts.\",\\n  \"key_metrics\": [ { \"label\": \"string\", \"value\": \"string\", \"table\": \"string\" } ],\\n  \"anomalies\": [\"string\"],\\n  \"chart_data\": [ { \"chart_type\": \"bar|line\", \"title\": \"string\", \"table\": \"string\", \"x_labels\": [\"string\"], \"y_values\": [0] } ]\\n}\\n\\nFor chart_data: pick the 1-2 most meaningful numeric columns. Use top_frequencies for bar charts.' }, { role: 'user', content: 'Dataset statistics:\\n' + JSON.stringify($json.all_stats) } ] }) }}",          "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [960, 0],
+      "id": "wf3-groq-narrate",
+      "name": "Groq: Narrate Insights",
+      "credentials": {
+        "groqApi": {
+          "id": "your_api_key_id",
+          "name": "Groq account 1"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.choices[0].message.content.trim();\n\nlet parsed;\ntry {\n  const cleaned = raw\n    .replace(/```json\\n?/g, '')\n    .replace(/```\\n?/g, '')\n    .trim();\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  // Groq didn't return clean JSON — wrap it\n  return [{\n    json: {\n      success: false,\n      error: 'Groq returned invalid JSON',\n      raw_response: raw,\n      summary_text: raw,\n      key_metrics: [],\n      anomalies: [],\n      chart_data: []\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    success: true,\n    summary_text:  parsed.summary_text  || '',\n    key_metrics:   parsed.key_metrics   || [],\n    anomalies:     parsed.anomalies     || [],\n    chart_data:    parsed.chart_data    || [],\n    raw_stats:     $('Aggregate Stats').item.json.all_stats\n  }\n}];",
+        "mode": "runOnceForAllItems"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 0],
+      "id": "wf3-parse-insights",
+      "name": "Parse Insights JSON"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [1440, 0],
+      "id": "wf3-respond",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "connections": {
+    "insights": {
+      "main": [[{ "node": "Split Tables", "type": "main", "index": 0 }]]
+    },
+    "Split Tables": {
+      "main": [[{ "node": "MCP: generate_initial_insights", "type": "main", "index": 0 }]]
+    },
+    "MCP: generate_initial_insights": {
+      "main": [[{ "node": "Aggregate Stats", "type": "main", "index": 0 }]]
+    },
+    "Aggregate Stats": {
+      "main": [[{ "node": "Groq: Narrate Insights", "type": "main", "index": 0 }]]
+    },
+    "Groq: Narrate Insights": {
+      "main": [[{ "node": "Parse Insights JSON", "type": "main", "index": 0 }]]
+    },
+    "Parse Insights JSON": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false
+}
